@@ -22,11 +22,8 @@ local LocalPlayer    = Players.LocalPlayer
 local KNIFE_NAMES = { "Knife", "knife" }
 local GUN_NAMES   = { "Gun", "gun", "Revolver", "revolver" }
 
--- FIND: coins might be in a different container on your build.
--- Check Workspace for coin parts — they're usually small yellow
--- cylinders or meshes. Look for a folder like "CoinContainer",
--- "Coins", "CoinVisuals", or directly in Workspace.
-local COIN_CONTAINER_NAME = "CoinVisuals"
+-- Coins: Workspace.<MapName>.CoinContainer (map name changes each round)
+-- Each coin is a Coin_Server Part with a CoinVisual MeshPart inside
 
 -------------------------------------------------
 -- STATE
@@ -34,11 +31,14 @@ local COIN_CONTAINER_NAME = "CoinVisuals"
 local espEnabled   = false
 local autoFarm     = false
 local autoShoot    = false
+local knifeAimbot  = false
+local gunEsp       = false
 local showRoles    = true
 local farmSpeed    = 0.3
 
 local highlights   = {} -- [player] = Highlight instance
 local roleCache    = {} -- [player] = "Murderer" | "Sheriff" | "Survivor"
+local gunHighlight = nil -- Highlight on the dropped gun
 
 -------------------------------------------------
 -- COLORS
@@ -47,6 +47,7 @@ local COLORS = {
     Murderer = Color3.fromRGB(255, 50, 50),     -- red
     Sheriff  = Color3.fromRGB(50, 100, 255),     -- blue
     Survivor = Color3.fromRGB(50, 255, 50),      -- green
+    Gun      = Color3.fromRGB(255, 200, 50),     -- gold/yellow for dropped gun
 }
 
 -------------------------------------------------
@@ -149,23 +150,23 @@ local function getLocalRoot(): BasePart?
     return char:FindFirstChild("HumanoidRootPart")
 end
 
-local function farmCoins()
-    -- try multiple possible coin containers
-    local container = Workspace:FindFirstChild(COIN_CONTAINER_NAME)
-        or Workspace:FindFirstChild("Coins")
-        or Workspace:FindFirstChild("CoinContainer")
+local function findCoinContainer(): Instance?
+    -- coins live at Workspace.<MapName>.CoinContainer
+    -- map name changes each round (IceCastle, House, Factory, etc.)
+    -- so we search for CoinContainer recursively
+    local found = Workspace:FindFirstChild("CoinContainer", true)
+    if found then return found end
+    return nil
+end
 
-    if not container then
-        -- fallback: scan workspace for small parts that look like coins
-        -- FIND: if coins aren't in a named folder, you'll need to
-        -- identify them. They're usually small cylinders with a
-        -- yellow/gold color or a specific mesh.
-        return
-    end
+local function farmCoins()
+    local container = findCoinContainer()
+    if not container then return end
 
     local root = getLocalRoot()
     if not root then return end
 
+    -- each coin is a Coin_Server (Part) child of CoinContainer
     for _, coin in container:GetChildren() do
         if not autoFarm then break end
         if coin:IsA("BasePart") then
@@ -283,13 +284,162 @@ local function shootAtMurderer()
 end
 
 -------------------------------------------------
+-- GUN ESP (highlight dropped gun when sheriff dies)
+-------------------------------------------------
+local function clearGunHighlight()
+    if gunHighlight then
+        gunHighlight:Destroy()
+        gunHighlight = nil
+    end
+end
+
+local function findDroppedGun(): BasePart?
+    -- when the sheriff dies, the gun drops on the ground in Workspace
+    -- it becomes a Tool parented to Workspace (not in any player)
+    for _, obj in Workspace:GetChildren() do
+        if obj:IsA("Tool") then
+            for _, name in GUN_NAMES do
+                if obj.Name == name then
+                    local handle = obj:FindFirstChild("Handle")
+                    if handle and handle:IsA("BasePart") then
+                        return handle
+                    end
+                    return obj:FindFirstChildWhichIsA("BasePart")
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local function updateGunEsp()
+    if not gunEsp then
+        clearGunHighlight()
+        return
+    end
+
+    -- don't show gun ESP if someone is holding the gun already
+    for _, player in Players:GetPlayers() do
+        if getRole(player) == "Sheriff" then
+            clearGunHighlight()
+            return
+        end
+    end
+
+    local gunPart = findDroppedGun()
+    if not gunPart then
+        clearGunHighlight()
+        return
+    end
+
+    local adornee = gunPart.Parent -- highlight the whole tool
+    if not adornee then return end
+
+    if gunHighlight and gunHighlight.Adornee == adornee then return end
+
+    clearGunHighlight()
+    local hl = Instance.new("Highlight")
+    hl.Name = "MM2_GunESP"
+    hl.Adornee = adornee
+    hl.FillColor = COLORS.Gun
+    hl.FillTransparency = 0.3
+    hl.OutlineColor = COLORS.Gun
+    hl.OutlineTransparency = 0
+    hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    hl.Parent = adornee
+    gunHighlight = hl
+end
+
+-------------------------------------------------
+-- KNIFE AIMBOT (murderer snaps to nearest player)
+-------------------------------------------------
+local function getKnifeTool(): Tool?
+    local backpack = LocalPlayer:FindFirstChild("Backpack")
+    if backpack then
+        for _, tool in backpack:GetChildren() do
+            if tool:IsA("Tool") then
+                for _, name in KNIFE_NAMES do
+                    if tool.Name == name then return tool end
+                end
+            end
+        end
+    end
+    local char = LocalPlayer.Character
+    if char then
+        for _, obj in char:GetChildren() do
+            if obj:IsA("Tool") then
+                for _, name in KNIFE_NAMES do
+                    if obj.Name == name then return obj end
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local function findNearestAlivePlayer(): (BasePart?, number)
+    local myRoot = getLocalRoot()
+    if not myRoot then return nil, math.huge end
+
+    local nearest = nil
+    local nearestDist = math.huge
+
+    for _, player in Players:GetPlayers() do
+        if player ~= LocalPlayer then
+            local char = player.Character
+            if char then
+                local humanoid = char:FindFirstChildOfClass("Humanoid")
+                local root = char:FindFirstChild("HumanoidRootPart")
+                if humanoid and humanoid.Health > 0 and root then
+                    local dist = (root.Position - myRoot.Position).Magnitude
+                    if dist < nearestDist then
+                        nearest = root
+                        nearestDist = dist
+                    end
+                end
+            end
+        end
+    end
+
+    return nearest, nearestDist
+end
+
+local function knifeAimbotTick()
+    local myRole = getMyRole()
+    if myRole ~= "Murderer" then return end
+
+    local knife = getKnifeTool()
+    if not knife then return end
+
+    -- equip knife if not held
+    if not isToolEquipped(knife) then
+        equipTool(knife)
+        task.wait(0.2)
+    end
+
+    local myRoot = getLocalRoot()
+    if not myRoot then return end
+
+    local targetRoot, dist = findNearestAlivePlayer()
+    if not targetRoot then return end
+
+    -- snap aim to nearest player
+    myRoot.CFrame = CFrame.lookAt(myRoot.Position, targetRoot.Position)
+
+    -- auto swing if close enough (knife range is about 10-15 studs)
+    if dist <= 15 then
+        knife:Activate()
+    end
+end
+
+-------------------------------------------------
 -- RAYFIELD UI
 -------------------------------------------------
 local Rayfield = loadstring(game:HttpGet("https://sirius.menu/gen2"))()
 
 local window = Rayfield:CreateWindow({
     name     = "MM2",
-    subtitle = "ESP + Farm + Sheriff",
+    subtitle = "Full Suite",
     sidebarLayout = true,
 })
 
@@ -322,6 +472,14 @@ espTab:CreateToggle({
     end,
 })
 
+espTab:CreateToggle({
+    name     = "Gun ESP (dropped gun)",
+    callback = function(value)
+        gunEsp = value
+        if not value then clearGunHighlight() end
+    end,
+})
+
 espTab:CreateButton({
     name     = "Refresh ESP",
     callback = function()
@@ -337,6 +495,16 @@ local sheriffTab = window:CreateTab({ name = "Sheriff", icon = 93364949241311 })
 sheriffTab:CreateToggle({
     name     = "Auto Shoot Murderer",
     callback = function(value) autoShoot = value end,
+})
+
+-- =============================================
+-- TAB: Murderer
+-- =============================================
+local murdTab = window:CreateTab({ name = "Murderer", icon = 93364949241311 })
+
+murdTab:CreateToggle({
+    name     = "Knife Aimbot",
+    callback = function(value) knifeAimbot = value end,
 })
 
 -- =============================================
@@ -420,8 +588,28 @@ task.spawn(function()
         if autoShoot then
             pcall(shootAtMurderer)
         end
-        task.wait(0.15) -- fast poll so you don't miss the shot~
+        task.wait(0.15)
     end
 end)
 
-print("[MM2] loaded~ ESP + Auto Farm + Auto Shoot ready")
+-- Knife aimbot loop
+task.spawn(function()
+    while true do
+        if knifeAimbot then
+            pcall(knifeAimbotTick)
+        end
+        task.wait(0.15)
+    end
+end)
+
+-- Gun ESP loop
+task.spawn(function()
+    while true do
+        if gunEsp then
+            pcall(updateGunEsp)
+        end
+        task.wait(0.5)
+    end
+end)
+
+print("[MM2] loaded~ ESP + Farm + Sheriff + Murderer ready")
