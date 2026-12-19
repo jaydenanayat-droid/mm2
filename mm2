@@ -287,18 +287,49 @@ local function getMurdererRoot(): BasePart?
     return root
 end
 
+local function findShootRemote(): RemoteEvent?
+    -- Shoot remote lives inside the gun tool: Workspace.<Player>.Gun.Shoot
+    -- check character first (gun equipped)
+    local char = LocalPlayer.Character
+    if char then
+        for _, obj in char:GetChildren() do
+            if obj:IsA("Tool") then
+                for _, name in GUN_NAMES do
+                    if obj.Name == name then
+                        local shoot = obj:FindFirstChild("Shoot")
+                        if shoot and shoot:IsA("RemoteEvent") then
+                            return shoot
+                        end
+                    end
+                end
+            end
+        end
+    end
+    -- check backpack
+    local backpack = LocalPlayer:FindFirstChild("Backpack")
+    if backpack then
+        for _, tool in backpack:GetChildren() do
+            if tool:IsA("Tool") then
+                for _, name in GUN_NAMES do
+                    if tool.Name == name then
+                        local shoot = tool:FindFirstChild("Shoot")
+                        if shoot and shoot:IsA("RemoteEvent") then
+                            return shoot
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return nil
+end
+
 local function shootAtMurderer()
     local myRole = getMyRole()
     if myRole ~= "Sheriff" then return end
 
-    local gun = getGunTool()
-    if not gun then return end
-
-    -- equip gun if not already held
-    if not isToolEquipped(gun) then
-        equipTool(gun)
-        task.wait(0.2)
-    end
+    local shootRemote = findShootRemote()
+    if not shootRemote then return end
 
     local myRoot = getLocalRoot()
     if not myRoot then return end
@@ -306,13 +337,9 @@ local function shootAtMurderer()
     local targetRoot = getMurdererRoot()
     if not targetRoot then return end
 
-    -- face the murderer (snap aim)
-    local direction = (targetRoot.Position - myRoot.Position).Unit
-    myRoot.CFrame = CFrame.lookAt(myRoot.Position, targetRoot.Position)
-
-    -- activate (click/fire) the gun
-    -- MM2 guns use Tool:Activate() which is equivalent to clicking
-    gun:Activate()
+    -- fire the Shoot remote directly: (your CFrame, target CFrame)
+    -- no camera or character movement needed
+    shootRemote:FireServer(myRoot.CFrame, targetRoot.CFrame)
 end
 
 -------------------------------------------------
