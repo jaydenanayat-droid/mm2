@@ -1,0 +1,304 @@
+-- Murder Mystery 2 - ESP + Auto Farm
+-- ESP: Green = Survivor, Red = Murderer, Blue = Sheriff
+-- Role detection: scans Backpack + Character for Knife/Gun tools
+-- Auto farm: teleports to map coins
+-- UI: Rayfield Gen2
+
+-------------------------------------------------
+-- SERVICES
+-------------------------------------------------
+local Players        = game:GetService("Players")
+local RunService     = game:GetService("RunService")
+local Workspace      = game:GetService("Workspace")
+local LocalPlayer    = Players.LocalPlayer
+
+-------------------------------------------------
+-- ROLE DETECTION CONFIG
+-- FIND: if these tool names don't match your build,
+-- open the game, get murderer/sheriff, check what tool
+-- appears in your Backpack via explorer or Cobalt.
+-------------------------------------------------
+local KNIFE_NAMES = { "Knife", "knife" }
+local GUN_NAMES   = { "Gun", "gun", "Revolver", "revolver" }
+
+-- FIND: coins might be in a different container on your build.
+-- Check Workspace for coin parts — they're usually small yellow
+-- cylinders or meshes. Look for a folder like "CoinContainer",
+-- "Coins", "CoinVisuals", or directly in Workspace.
+local COIN_CONTAINER_NAME = "CoinVisuals"
+
+-------------------------------------------------
+-- STATE
+-------------------------------------------------
+local espEnabled   = false
+local autoFarm     = false
+local showRoles    = true
+local farmSpeed    = 0.3
+
+local highlights   = {} -- [player] = Highlight instance
+local roleCache    = {} -- [player] = "Murderer" | "Sheriff" | "Survivor"
+
+-------------------------------------------------
+-- COLORS
+-------------------------------------------------
+local COLORS = {
+    Murderer = Color3.fromRGB(255, 50, 50),     -- red
+    Sheriff  = Color3.fromRGB(50, 100, 255),     -- blue
+    Survivor = Color3.fromRGB(50, 255, 50),      -- green
+}
+
+-------------------------------------------------
+-- ROLE DETECTION
+-------------------------------------------------
+local function hasToolNamed(player, nameList)
+    -- check backpack
+    local backpack = player:FindFirstChild("Backpack")
+    if backpack then
+        for _, tool in backpack:GetChildren() do
+            if tool:IsA("Tool") then
+                for _, name in nameList do
+                    if tool.Name == name then return true end
+                end
+            end
+        end
+    end
+    -- check character (tool is equipped)
+    local char = player.Character
+    if char then
+        for _, obj in char:GetChildren() do
+            if obj:IsA("Tool") then
+                for _, name in nameList do
+                    if obj.Name == name then return true end
+                end
+            end
+        end
+    end
+    return false
+end
+
+local function getRole(player): string
+    if hasToolNamed(player, KNIFE_NAMES) then
+        return "Murderer"
+    elseif hasToolNamed(player, GUN_NAMES) then
+        return "Sheriff"
+    else
+        return "Survivor"
+    end
+end
+
+-------------------------------------------------
+-- ESP
+-------------------------------------------------
+local function clearHighlight(player)
+    if highlights[player] then
+        highlights[player]:Destroy()
+        highlights[player] = nil
+    end
+end
+
+local function applyHighlight(player)
+    if player == LocalPlayer then return end
+    local char = player.Character
+    if not char then return end
+
+    clearHighlight(player)
+
+    if not espEnabled then return end
+
+    local role = getRole(player)
+    roleCache[player] = role
+    local color = COLORS[role]
+
+    local hl = Instance.new("Highlight")
+    hl.Name = "MM2_ESP"
+    hl.Adornee = char
+    hl.FillColor = color
+    hl.FillTransparency = 0.5
+    hl.OutlineColor = color
+    hl.OutlineTransparency = 0
+    hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    hl.Parent = char
+
+    highlights[player] = hl
+end
+
+local function refreshAllESP()
+    for _, player in Players:GetPlayers() do
+        if player ~= LocalPlayer then
+            applyHighlight(player)
+        end
+    end
+end
+
+local function clearAllESP()
+    for player, hl in highlights do
+        hl:Destroy()
+    end
+    highlights = {}
+    roleCache = {}
+end
+
+-------------------------------------------------
+-- AUTO FARM (coin collection)
+-------------------------------------------------
+local function getLocalRoot(): BasePart?
+    local char = LocalPlayer.Character
+    if not char then return nil end
+    return char:FindFirstChild("HumanoidRootPart")
+end
+
+local function farmCoins()
+    -- try multiple possible coin containers
+    local container = Workspace:FindFirstChild(COIN_CONTAINER_NAME)
+        or Workspace:FindFirstChild("Coins")
+        or Workspace:FindFirstChild("CoinContainer")
+
+    if not container then
+        -- fallback: scan workspace for small parts that look like coins
+        -- FIND: if coins aren't in a named folder, you'll need to
+        -- identify them. They're usually small cylinders with a
+        -- yellow/gold color or a specific mesh.
+        return
+    end
+
+    local root = getLocalRoot()
+    if not root then return end
+
+    for _, coin in container:GetChildren() do
+        if not autoFarm then break end
+        if coin:IsA("BasePart") then
+            root.CFrame = coin.CFrame + Vector3.new(0, 3, 0)
+            task.wait(farmSpeed)
+        elseif coin:IsA("Model") then
+            local primary = coin.PrimaryPart or coin:FindFirstChildWhichIsA("BasePart")
+            if primary then
+                root.CFrame = primary.CFrame + Vector3.new(0, 3, 0)
+                task.wait(farmSpeed)
+            end
+        end
+    end
+end
+
+-------------------------------------------------
+-- RAYFIELD UI
+-------------------------------------------------
+local Rayfield = loadstring(game:HttpGet("https://sirius.menu/gen2"))()
+
+local window = Rayfield:CreateWindow({
+    name     = "MM2",
+    subtitle = "ESP + Auto Farm",
+    sidebarLayout = true,
+})
+
+-- =============================================
+-- TAB: ESP
+-- =============================================
+local espTab = window:CreateTab({ name = "ESP", icon = 93364949241311 })
+
+espTab:CreateToggle({
+    name     = "Enable ESP",
+    callback = function(value)
+        espEnabled = value
+        if value then
+            refreshAllESP()
+        else
+            clearAllESP()
+        end
+    end,
+})
+
+espTab:CreateToggle({
+    name     = "Show Role in Chat",
+    callback = function(value)
+        showRoles = value
+        if value and espEnabled then
+            for player, role in roleCache do
+                print("[MM2] " .. player.Name .. " = " .. role)
+            end
+        end
+    end,
+})
+
+espTab:CreateButton({
+    name     = "Refresh ESP",
+    callback = function()
+        if espEnabled then refreshAllESP() end
+    end,
+})
+
+-- =============================================
+-- TAB: Farm
+-- =============================================
+local farmTab = window:CreateTab({ name = "Farm", icon = 93364949241311 })
+
+farmTab:CreateToggle({
+    name     = "Auto Farm Coins",
+    callback = function(value) autoFarm = value end,
+})
+
+farmTab:CreateSlider({
+    name     = "Farm Speed",
+    minimum  = 5,
+    maximum  = 100,
+    default  = 30,
+    callback = function(value) farmSpeed = value / 100 end,
+})
+
+-------------------------------------------------
+-- PLAYER CONNECTIONS
+-------------------------------------------------
+Players.PlayerAdded:Connect(function(player)
+    player.CharacterAdded:Connect(function()
+        task.wait(1) -- let tools load
+        if espEnabled then applyHighlight(player) end
+    end)
+end)
+
+Players.PlayerRemoving:Connect(function(player)
+    clearHighlight(player)
+    roleCache[player] = nil
+end)
+
+-- connect existing players
+for _, player in Players:GetPlayers() do
+    if player ~= LocalPlayer then
+        if player.Character then
+            if espEnabled then applyHighlight(player) end
+        end
+        player.CharacterAdded:Connect(function()
+            task.wait(1)
+            if espEnabled then applyHighlight(player) end
+        end)
+    end
+end
+
+-------------------------------------------------
+-- UPDATE LOOPS
+-------------------------------------------------
+
+-- ESP refresh loop (roles can change mid-round)
+task.spawn(function()
+    while true do
+        if espEnabled then
+            refreshAllESP()
+            if showRoles then
+                for player, role in roleCache do
+                    -- only print when role changes
+                end
+            end
+        end
+        task.wait(2)
+    end
+end)
+
+-- Farm loop
+task.spawn(function()
+    while true do
+        if autoFarm then
+            farmCoins()
+        end
+        task.wait(0.5)
+    end
+end)
+
+print("[MM2] loaded~ ESP + Auto Farm ready")
