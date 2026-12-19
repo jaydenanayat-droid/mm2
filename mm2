@@ -159,6 +159,30 @@ local function findCoinContainer(): Instance?
     return nil
 end
 
+local function walkTo(root: BasePart, targetPos: Vector3)
+    -- move in small steps so the server doesn't flag invalid position
+    local stepSize = 10 -- studs per step
+    local stepWait = 0.05 -- seconds between steps
+
+    while autoFarm do
+        local myPos = root.Position
+        local diff = targetPos - myPos
+        local dist = diff.Magnitude
+
+        if dist <= stepSize then
+            -- close enough, snap to coin
+            root.CFrame = CFrame.new(targetPos)
+            break
+        end
+
+        -- move one step toward the coin
+        local direction = diff.Unit
+        local newPos = myPos + direction * stepSize
+        root.CFrame = CFrame.new(newPos)
+        task.wait(stepWait)
+    end
+end
+
 local function farmCoins()
     local container = findCoinContainer()
     if not container then return end
@@ -169,15 +193,23 @@ local function farmCoins()
     -- each coin is a Coin_Server (Part) child of CoinContainer
     for _, coin in container:GetChildren() do
         if not autoFarm then break end
+        -- re-check root each coin in case we respawned
+        root = getLocalRoot()
+        if not root then break end
+
+        local coinPos = nil
         if coin:IsA("BasePart") then
-            root.CFrame = coin.CFrame + Vector3.new(0, 3, 0)
-            task.wait(farmSpeed)
+            coinPos = coin.Position + Vector3.new(0, 3, 0)
         elseif coin:IsA("Model") then
             local primary = coin.PrimaryPart or coin:FindFirstChildWhichIsA("BasePart")
             if primary then
-                root.CFrame = primary.CFrame + Vector3.new(0, 3, 0)
-                task.wait(farmSpeed)
+                coinPos = primary.Position + Vector3.new(0, 3, 0)
             end
+        end
+
+        if coinPos then
+            walkTo(root, coinPos)
+            task.wait(farmSpeed) -- brief pause after collecting
         end
     end
 end
