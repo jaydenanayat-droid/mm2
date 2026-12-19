@@ -1,7 +1,8 @@
--- Murder Mystery 2 - ESP + Auto Farm
+-- Murder Mystery 2 - ESP + Auto Farm + Auto Shoot
 -- ESP: Green = Survivor, Red = Murderer, Blue = Sheriff
 -- Role detection: scans Backpack + Character for Knife/Gun tools
 -- Auto farm: teleports to map coins
+-- Auto shoot: if you're sheriff, auto-aims and fires at the murderer
 -- UI: Rayfield Gen2
 
 -------------------------------------------------
@@ -32,6 +33,7 @@ local COIN_CONTAINER_NAME = "CoinVisuals"
 -------------------------------------------------
 local espEnabled   = false
 local autoFarm     = false
+local autoShoot    = false
 local showRoles    = true
 local farmSpeed    = 0.3
 
@@ -180,13 +182,114 @@ local function farmCoins()
 end
 
 -------------------------------------------------
+-- AUTO SHOOT (sheriff kills murderer)
+-------------------------------------------------
+local function getMyRole(): string
+    return getRole(LocalPlayer)
+end
+
+local function findMurderer(): Player?
+    for _, player in Players:GetPlayers() do
+        if player ~= LocalPlayer then
+            local role = getRole(player)
+            if role == "Murderer" then
+                return player
+            end
+        end
+    end
+    return nil
+end
+
+local function getGunTool(): Tool?
+    -- check backpack
+    local backpack = LocalPlayer:FindFirstChild("Backpack")
+    if backpack then
+        for _, tool in backpack:GetChildren() do
+            if tool:IsA("Tool") then
+                for _, name in GUN_NAMES do
+                    if tool.Name == name then return tool end
+                end
+            end
+        end
+    end
+    -- check character (gun already equipped)
+    local char = LocalPlayer.Character
+    if char then
+        for _, obj in char:GetChildren() do
+            if obj:IsA("Tool") then
+                for _, name in GUN_NAMES do
+                    if obj.Name == name then return obj end
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local function isToolEquipped(tool: Tool): boolean
+    local char = LocalPlayer.Character
+    if not char then return false end
+    return tool.Parent == char
+end
+
+local function equipTool(tool: Tool)
+    local char = LocalPlayer.Character
+    if not char then return end
+    local humanoid = char:FindFirstChildOfClass("Humanoid")
+    if humanoid then
+        humanoid:EquipTool(tool)
+    end
+end
+
+local function getMurdererRoot(): BasePart?
+    local murderer = findMurderer()
+    if not murderer then return nil end
+    local char = murderer.Character
+    if not char then return nil end
+    local root = char:FindFirstChild("HumanoidRootPart")
+    if not root then return nil end
+    -- check murderer is alive
+    local humanoid = char:FindFirstChildOfClass("Humanoid")
+    if not humanoid or humanoid.Health <= 0 then return nil end
+    return root
+end
+
+local function shootAtMurderer()
+    local myRole = getMyRole()
+    if myRole ~= "Sheriff" then return end
+
+    local gun = getGunTool()
+    if not gun then return end
+
+    -- equip gun if not already held
+    if not isToolEquipped(gun) then
+        equipTool(gun)
+        task.wait(0.2)
+    end
+
+    local myRoot = getLocalRoot()
+    if not myRoot then return end
+
+    local targetRoot = getMurdererRoot()
+    if not targetRoot then return end
+
+    -- face the murderer (snap aim)
+    local direction = (targetRoot.Position - myRoot.Position).Unit
+    myRoot.CFrame = CFrame.lookAt(myRoot.Position, targetRoot.Position)
+
+    -- activate (click/fire) the gun
+    -- MM2 guns use Tool:Activate() which is equivalent to clicking
+    gun:Activate()
+end
+
+-------------------------------------------------
 -- RAYFIELD UI
 -------------------------------------------------
 local Rayfield = loadstring(game:HttpGet("https://sirius.menu/gen2"))()
 
 local window = Rayfield:CreateWindow({
     name     = "MM2",
-    subtitle = "ESP + Auto Farm",
+    subtitle = "ESP + Farm + Sheriff",
     sidebarLayout = true,
 })
 
@@ -224,6 +327,16 @@ espTab:CreateButton({
     callback = function()
         if espEnabled then refreshAllESP() end
     end,
+})
+
+-- =============================================
+-- TAB: Sheriff
+-- =============================================
+local sheriffTab = window:CreateTab({ name = "Sheriff", icon = 93364949241311 })
+
+sheriffTab:CreateToggle({
+    name     = "Auto Shoot Murderer",
+    callback = function(value) autoShoot = value end,
 })
 
 -- =============================================
@@ -301,4 +414,14 @@ task.spawn(function()
     end
 end)
 
-print("[MM2] loaded~ ESP + Auto Farm ready")
+-- Auto shoot loop
+task.spawn(function()
+    while true do
+        if autoShoot then
+            pcall(shootAtMurderer)
+        end
+        task.wait(0.15) -- fast poll so you don't miss the shot~
+    end
+end)
+
+print("[MM2] loaded~ ESP + Auto Farm + Auto Shoot ready")
